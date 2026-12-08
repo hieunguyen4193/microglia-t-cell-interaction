@@ -6,7 +6,7 @@ microenvironment of **non-small-cell lung cancer (NSCLC)** and **glioblastoma
 cell–cell communication inferred with [CellChat](https://github.com/jinworks/CellChat).
 
 The analysis runs in four steps plus one figure script. Each step is an R
-Markdown report, rendered to HTML by a small `PDL1_run_0X_*.R` driver script.
+Markdown report, rendered to HTML by a small `run_0X_*.R` driver script.
 
 ## Datasets
 
@@ -42,8 +42,8 @@ per-sample Seurat objects (.s8a.rds)
 ```
 
 ### Step 1: per-sample preliminary analysis
-- **Report:** `PDL1_01_preliminary_analysis.Rmd` (parameter: `sample.id`)
-- **Driver:** `PDL1_run_01_analysis.R`, which loops over all samples
+- **Report:** `01_preliminary_analysis.Rmd` (parameter: `sample.id`)
+- **Driver:** `run_01_analysis.R`, which loops over all samples
 - **What it does:**
   - QC plots and ambient-RNA contamination (DecontX)
   - filtering thresholds and UMAP
@@ -53,8 +53,8 @@ per-sample Seurat objects (.s8a.rds)
 - **Output:** `01_output/<sample>/<sample>.addCelltype.rds`, `DE_cluster_marker_genes.rds`
 
 ### Step 2: CellChat on each sample
-- **Report:** `PDL1_02_CellChat.Rmd` (parameters: `sample.id`, `cluster.name`)
-- **Driver:** `PDL1_run_02_cellchat.R` (default `cluster.name = "celltype"`)
+- **Report:** `02_CellChat.Rmd` (parameters: `sample.id`, `cluster.name`)
+- **Driver:** `run_02_cellchat.R` (default `cluster.name = "celltype"`)
 - **What it does:** runs CellChat with the full human CellChatDB and keeps only
   interactions between groups of at least 10 cells. The report shows:
   - interaction count and weight tables
@@ -64,21 +64,21 @@ per-sample Seurat objects (.s8a.rds)
 - **Output:** `02_output/<sample>/<cluster.name>/CellChat_object.<sample>.Filter10.rds`
 
 ### Step 3: merge, integrate and analyse
-- **Script:** `PDL1_03_merge_and_integrate_data.R`
+- **Script:** `03_merge_and_integrate_data.R`
   - Merges the annotated samples of one group: SCTransform regressing
     `percent.mt`, 25 PCs, clustering resolution 0.5, seed 42.
   - Integrates them with the pipeline's `s8.integration.and.clustering_V5`.
   - Set `input.group` (`"NCLSC"` or `"GBM"`) at the top and run once per group.
-- **Report:** `PDL1_03_analysis_on_integrated_data.Rmd`
+- **Report:** `03_analysis_on_integrated_data.Rmd`
   (parameters: `input.case`, `reduction.name`, `cluster.name`)
-- **Driver:** `PDL1_run_03_analysis.R` (defaults `cca_UMAP` and `celltype2`, run for both groups)
+- **Driver:** `run_03_analysis.R` (defaults `cca_UMAP` and `celltype2`, run for both groups)
 - **What it does:** UMAPs (all cells and split by sample), cluster markers, cell
   counts per cluster and sample, and CD4/CD8 expression.
 
 ### Step 4: CellChat on the integrated data
-- **Report:** `PDL1_04_CellChat_on_integration_data_modified.Rmd`
+- **Report:** `04_CellChat_on_integration_data_modified.Rmd`
   (parameters: `input.case`, `reduction.name`, `cluster.name`, `path.to.s.obj`)
-- **Driver:** `PDL1_run_04_analysis.R` (CCA, `celltype2`, both groups)
+- **Driver:** `run_04_analysis.R` (CCA, `celltype2`, both groups)
 - **What it does:** the same CellChat analysis as step 2, plus figures ready for
   publication:
   - circle plots with readable labels: long names wrap, labels do not overlap,
@@ -87,7 +87,7 @@ per-sample Seurat objects (.s8a.rds)
 - **Output:** `04_output_modified/<GROUP>/<reduction>_<cluster>/`
 
 ### Cell-composition figures
-- **Script:** `PDL1_plot_cell_compositions.R`. It reads both integrated
+- **Script:** `plot_cell_compositions.R`. It reads both integrated
   objects and writes four figures to `figures_composition/` as PDF and PNG:
   - **A**: stacked bars of cell-type proportions, GBM vs NSCLC
   - **B**: stacked bars for each sample
@@ -101,13 +101,13 @@ per-sample Seurat objects (.s8a.rds)
 Run the steps in order from R:
 
 ```r
-source("PDL1_run_01_analysis.R")            # step 1: all samples
-source("PDL1_run_02_cellchat.R")            # step 2: CellChat per sample
+source("run_01_analysis.R")            # step 1: all samples
+source("run_02_cellchat.R")            # step 2: CellChat per sample
 # step 3a: set input.group <- "NCLSC", run; then set "GBM", run again
-source("PDL1_03_merge_and_integrate_data.R")
-source("PDL1_run_03_analysis.R")            # step 3b: integrated-data reports
-source("PDL1_run_04_analysis.R")            # step 4: CellChat on integrated data
-source("PDL1_plot_cell_compositions.R")     # composition figures
+source("03_merge_and_integrate_data.R")
+source("run_03_analysis.R")            # step 3b: integrated-data reports
+source("run_04_analysis.R")            # step 4: CellChat on integrated data
+source("plot_cell_compositions.R")     # composition figures
 ```
 
 Each driver skips reports whose HTML already exists unless `rerun <- TRUE`.
@@ -116,7 +116,7 @@ The HTML reports are written to `<outdir>/PDL1/data_analysis/html_output/PDL1_0X
 To render a single report on its own:
 
 ```r
-rmarkdown::render("PDL1_01_preliminary_analysis.Rmd",
+rmarkdown::render("01_preliminary_analysis.Rmd",
                   params = list(sample.id = "GSE131907_NS_02"))
 ```
 
@@ -125,12 +125,12 @@ rmarkdown::render("PDL1_01_preliminary_analysis.Rmd",
 
 | File | Purpose |
 |------|---------|
-| `PDL1_01_preliminary_analysis.Rmd` | Per-sample QC, markers and cell-type annotation |
-| `PDL1_02_CellChat.Rmd` | CellChat on each sample |
-| `PDL1_03_merge_and_integrate_data.R` | Merge and integrate samples of one tumour group |
-| `PDL1_03_analysis_on_integrated_data.Rmd` | Report on the integrated data |
-| `PDL1_04_CellChat_on_integration_data_modified.Rmd` | CellChat on the integrated data, with figures for publication |
-| `PDL1_plot_cell_compositions.R` | Cell-composition figures, GBM vs NSCLC |
-| `PDL1_run_0{1..4}_*.R` | Driver scripts that render the reports |
+| `01_preliminary_analysis.Rmd` | Per-sample QC, markers and cell-type annotation |
+| `02_CellChat.Rmd` | CellChat on each sample |
+| `03_merge_and_integrate_data.R` | Merge and integrate samples of one tumour group |
+| `03_analysis_on_integrated_data.Rmd` | Report on the integrated data |
+| `04_CellChat_on_integration_data_modified.Rmd` | CellChat on the integrated data, with figures for publication |
+| `plot_cell_compositions.R` | Cell-composition figures, GBM vs NSCLC |
+| `run_0{1..4}_*.R` | Driver scripts that render the reports |
 
 Author: trnguyen@ukaachen.de
