@@ -1,0 +1,497 @@
+---
+title: "CellChat analysis, integrated data `r params$input.case`, filter 10 cells `r params$filter10cells`, cluster name `r params$cluster.name`"
+author:
+  - "trnguyen@ukaachen.de"
+date: "Last update on `r format(Sys.time(), '%d %B, %Y')`"
+output:
+  html_document:
+    keep_md: no
+    df_print: paged
+    toc: true
+    toc_float:
+      toc_collapsed: false
+    toc_depth: 3
+    number_sections: true
+    theme: lumen
+params:
+  input.case: NA
+  cluster.name: NA
+  path.to.s.obj: NA
+  reduction.name: NA
+---
+
+```{css zoom-lib-src, echo = FALSE}
+script src = "https://ajax.googleapis.com/ajax/libs/jquery/3.4.1/jquery.min.js"
+```
+
+```{js zoom-jquery, echo = FALSE}
+ $(document).ready(function() {
+    $('body').prepend('<div class=\"zoomDiv\"><img src=\"\" class=\"zoomImg\"></div>');
+    // onClick function for all plots (img's)
+    $('img:not(.zoomImg)').click(function() {
+      $('.zoomImg').attr('src', $(this).attr('src')).css({width: '100%'});
+      $('.zoomDiv').css({opacity: '1', width: 'auto', border: '1px solid white', borderRadius: '5px', position: 'fixed', top: '50%', left: '50%', marginRight: '-50%', transform: 'translate(-50%, -50%)', boxShadow: '0px 0px 50px #888888', zIndex: '50', overflow: 'auto', maxHeight: '100%'});
+    });
+    // onClick function for zoomImg
+    $('img.zoomImg').click(function() {
+      $('.zoomDiv').css({opacity: '0', width: '0%'});
+    });
+  });
+```
+
+<style type="text/css">
+    div.datatables { height: auto !important;}
+</style>
+
+
+```{r echo=FALSE, warning=FALSE, message=FALSE, results='hide', fig.width=14, fig.height=10}
+library(patchwork)
+options(stringsAsFactors = FALSE)
+library("CellChat")
+```
+
+```{r echo=FALSE, warning=FALSE, message=FALSE, results='hide', fig.width=14, fig.height=10}
+scrna_pipeline_src <- "/home/hieunguyen/CRC1382/src_2023/src_pipeline/scRNA_GEX_pipeline_SeuratV5/processes_src"
+source(file.path(scrna_pipeline_src, "import_libraries.R"))
+source(file.path(scrna_pipeline_src, "helper_functions.R"))
+
+outdir <- "/home/hieunguyen/CRC1382/outdir"
+PROJECT <- "PDL1"
+
+input.case <- params$input.case
+cluster.name <- params$cluster.name
+path.to.s.obj <- params$path.to.s.obj
+reduction.name <- params$reduction.name
+
+# input.case <- "GBM"
+# cluster.name <- "celltype2"
+# path.to.s.obj <- "/home/hieunguyen/CRC1382/outdir/PDL1/data_analysis/03_output/integration/GBM/s8_output/integrated_GBM.output.s8.20260723.rds"
+# reduction.name <- "cca_UMAP"
+
+message("Reading in input seurat object ...")
+path.to.main.input <- "/home/hieunguyen/CRC1382/outdir/BrainMet_downstream_analysis/PDL1"
+
+path.to.main.output <- file.path(outdir, PROJECT, "data_analysis")
+path.to.04.output <- file.path(path.to.main.output, "04_output_modified", input.case, sprintf("%s_%s", reduction.name, cluster.name))
+dir.create(path.to.04.output, showWarnings = FALSE, recursive = TRUE)
+
+path.to.save.output <- path.to.04.output
+filter10cells <- "Filter10"
+dir.create(path.to.save.output, showWarnings = FALSE, recursive = TRUE)
+
+path.to.save.figures <- file.path(path.to.save.output, "pdf_figures")
+dir.create(path.to.save.figures, showWarnings = FALSE, recursive = TRUE)
+
+s.obj <- readRDS(path.to.s.obj)
+
+input.spec <- "Human"
+```
+
+```{r helper-functions, echo=FALSE, warning=FALSE, message=FALSE, results='hide'}
+##### ---------------------------------------------------------------------
+##### Helper functions for clean circle plots
+##### ---------------------------------------------------------------------
+
+# Make a string safe to use inside a file name (cell type names can contain "/", "+", spaces ...)
+safe_name <- function(x){
+  gsub("[^A-Za-z0-9._-]+", "_", x)
+}
+
+# Break labels longer than `width` characters into 2 lines.
+# Prefers to break at a separator (space, _, ., /, -) closest to the middle,
+# otherwise hard-splits in the middle with a hyphen.
+wrap_label <- function(x, width = 15){
+  vapply(as.character(x), function(s){
+    if (nchar(s) <= width) return(s)
+    seps <- gregexpr("[ _./-]", s)[[1]]
+    mid <- nchar(s) / 2
+    if (seps[1] != -1){
+      pos <- seps[which.min(abs(seps - mid))]
+      ch <- substr(s, pos, pos)
+      first <- substr(s, 1, if (ch %in% c(" ", "_")) pos - 1 else pos)
+      second <- substr(s, pos + 1, nchar(s))
+    } else {
+      pos <- ceiling(mid)
+      first <- paste0(substr(s, 1, pos), "-")
+      second <- substr(s, pos + 1, nchar(s))
+    }
+    paste(first, second, sep = "\n")
+  }, character(1), USE.NAMES = FALSE)
+}
+
+# Wrapper around CellChat::netVisual_circle.
+# CellChat's own vertex labels are hidden and redrawn here so that:
+#   - long names are wrapped into 2 lines,
+#   - labels on the right side are left-aligned and labels on the left side are
+#     right-aligned (text grows outward, away from the circle),
+#   - labels on the same side are pushed apart vertically so they never overlap
+#     (a thin grey leader line is drawn when a label had to be moved).
+netVisual_circle_clean <- function(mat, vertex.weight, title.name = NULL,
+                                   edge.weight.max = NULL, arrow.size = 0.5,
+                                   label.width = 15, label.cex = NULL,
+                                   label.offset = 0.2, ...){
+  n <- nrow(mat)
+  labs <- wrap_label(rownames(mat), width = label.width)
+  if (is.null(label.cex)) label.cex <- max(0.55, min(1.1, 16 / n))
+
+  op <- par(mar = c(1, 1, 4, 1), xpd = NA)
+  on.exit(par(op), add = TRUE)
+
+  netVisual_circle(mat, vertex.weight = vertex.weight, weight.scale = TRUE,
+                   label.edge = FALSE, edge.weight.max = edge.weight.max,
+                   arrow.size = arrow.size, vertex.label.color = "transparent",
+                   margin = 0.4, title.name = NULL, ...)
+
+  # Vertex positions: igraph's in_circle() layout, rescaled to [-1, 1] like plot.igraph does
+  theta <- 2 * pi * (seq_len(n) - 1) / n
+  rs <- function(v) if (diff(range(v)) < 1e-9) v * 0 else 2 * (v - min(v)) / diff(range(v)) - 1
+  vx <- rs(cos(theta))
+  vy <- rs(sin(theta))
+
+  ang <- atan2(vy, vx)
+  lx <- vx + label.offset * cos(ang)
+  ly <- vy + label.offset * sin(ang)
+  right <- cos(ang) >= -1e-6
+
+  # Push labels apart vertically, separately for the left and right side
+  h <- strheight(labs, cex = label.cex)
+  pad <- 0.03
+  ly.new <- ly
+  for (side in list(right, !right)){
+    idx <- which(side)
+    if (length(idx) < 2) next
+    o <- idx[order(ly[idx])]
+    y <- ly[o]
+    for (k in 2:length(o)){
+      need <- y[k - 1] + (h[o[k - 1]] + h[o[k]]) / 2 + pad
+      if (y[k] < need) y[k] <- need
+    }
+    y <- y - mean(y - ly[o])   # re-centre the stack around the original positions
+    ly.new[o] <- y
+  }
+
+  # Leader lines for labels that had to be moved
+  moved <- abs(ly.new - ly) > h / 3
+  if (any(moved)){
+    segments(vx[moved] + 0.1 * cos(ang[moved]), vy[moved] + 0.1 * sin(ang[moved]),
+             lx[moved], ly.new[moved], col = "grey60", lwd = 0.6)
+  }
+
+  text(lx[right], ly.new[right], labs[right], adj = c(0, 0.5), cex = label.cex)
+  text(lx[!right], ly.new[!right], labs[!right], adj = c(1, 0.5), cex = label.cex)
+
+  if (!is.null(title.name)){
+    title(main = paste(strwrap(title.name, width = 70), collapse = "\n"),
+          cex.main = 1.2, line = 1)
+  }
+  invisible(NULL)
+}
+
+# Draw a clean circle plot straight into a PDF file.
+save_circle_pdf <- function(file, mat, ..., width = 10, height = 10){
+  pdf(file, width = width, height = height, useDingbats = FALSE)
+  on.exit(invisible(dev.off()), add = TRUE)
+  if (sum(mat) == 0){
+    plot.new()
+    text(0.5, 0.5, "No significant communication for this selection", cex = 1.3)
+    return(invisible(NULL))
+  }
+  tryCatch(netVisual_circle_clean(mat, ...),
+           error = function(e){
+             plot.new()
+             text(0.5, 0.5, paste("Could not draw plot:", conditionMessage(e)))
+           })
+  invisible(NULL)
+}
+```
+
+# Dataset overview
+
+```{r echo=FALSE, warning=FALSE, message=FALSE, results='asis', fig.width=14, fig.height=10}
+n.groups.umap <- length(unique(s.obj@meta.data[[cluster.name]]))
+
+p.umap <- DimPlot(object = s.obj, reduction = reduction.name, group.by = cluster.name,
+                  label = TRUE, label.box = TRUE, repel = TRUE, label.size = 5,
+                  pt.size = 0.3, raster = FALSE) +
+  ggtitle(sprintf("Integrated data %s", input.case)) +
+  guides(color = guide_legend(override.aes = list(size = 6),
+                              ncol = ifelse(n.groups.umap > 20, 2, 1)),
+         fill = "none") +
+  theme(legend.text  = element_text(size = 16),
+        legend.key.size = unit(0.9, "cm"),
+        plot.title   = element_text(size = 20, face = "bold", hjust = 0.5),
+        axis.title   = element_text(size = 16),
+        axis.text    = element_text(size = 14))
+
+# vector PDF (sharp at any zoom) + 600 dpi PNG
+ggsave(filename = file.path(path.to.save.figures, sprintf("UMAP_%s_%s_%s.pdf", input.case, reduction.name, safe_name(cluster.name))),
+       plot = p.umap, width = 14, height = 10, device = "pdf", useDingbats = FALSE)
+ggsave(filename = file.path(path.to.save.figures, sprintf("UMAP_%s_%s_%s.png", input.case, reduction.name, safe_name(cluster.name))),
+       plot = p.umap, width = 14, height = 10, dpi = 600)
+
+print(p.umap)
+```
+
+# Basic Data analysis
+```{r echo=FALSE, warning=FALSE, message=FALSE, results='asis', fig.width=14, fig.height=10}
+##### Get the input data matrix
+data.input <- GetAssayData(object = s.obj, slot = "data", assay = "SCT")
+# meta.data <- s.obj@meta.data %>%
+#   rownames_to_column("barcode") %>%
+#   rowwise() %>%
+#   mutate(cluster = sprintf("cluster_%s", cca.cluster.0.5)) %>%
+
+meta.data <- s.obj@meta.data %>%
+  rownames_to_column("barcode")
+meta.data$cluster <- unlist(lapply(meta.data[[cluster.name]], function(x){
+  return(sprintf("cluster_%s", x))
+}))
+meta.data <- meta.data %>% column_to_rownames("barcode")
+
+num.cluster <- length(unique(s.obj@meta.data[[cluster.name]]))
+
+check.cluster.typeof <- sample(unique(s.obj@meta.data[[cluster.name]]), 1)
+# if (cluster.name != "cell.annotation"){
+if (typeof(check.cluster.typeof) %in% c("double", "integer")){
+  all.cluster.idx <- to_vec (for (cluster.id in unique(s.obj@meta.data[[cluster.name]])) str_replace(cluster.id, "cluster_", "")) %>% as.numeric()
+  meta.data$cluster <- factor(meta.data$cluster, levels = to_vec ( for (i in sort(all.cluster.idx)) sprintf("cluster_%s", i) ))
+} else {
+  meta.data$cluster <- meta.data[[cluster.name]]
+}
+
+cellchat <- createCellChat(object = data.input, meta = meta.data, group.by = "cluster")
+
+##### Some preprocessing steps for the cellchat object
+cellchat <- addMeta(cellchat, meta = meta.data)
+cellchat <- setIdent(cellchat, ident.use = "cluster") # set "labels" as default cell identity
+groupSize <- table(cellchat@idents) %>% as.data.frame() # number of cells in each cell group
+groupSize %>% create_dt()
+```
+
+
+```{r echo=FALSE, warning=FALSE, message=FALSE, results='asis', fig.width=14, fig.height=10}
+##### Define the CELLCHAT DATABASE IN USE
+if (input.spec == "Human"){
+  CellChatDB <- CellChatDB.human
+} else if (input.spec == "Mouse"){
+  CellChatDB <- CellChatDB.mouse
+}
+
+showDatabaseCategory(CellChatDB)
+```
+
+This dataframe shows all available interaction in the current CellChat database
+```{r echo=FALSE, warning=FALSE, message=FALSE, results='asis', fig.width=14, fig.height=10}
+CellChatDB$interaction %>% create_dt()
+```
+
+```{r echo=FALSE, warning=FALSE, message=FALSE, results='asis', fig.width=14, fig.height=10}
+##### Subset or use everything in the CellChat database
+##### In this analysis, we use all available interactions
+if (file.exists(file.path(path.to.save.output, sprintf("CellChat_object.%s.%s_%s.%s.rds", input.case, reduction.name, cluster.name, filter10cells))) == FALSE){
+  # CellChatDB.use <- subsetDB(CellChatDB, search = "Secreted Signaling") # use Secreted Signaling
+  CellChatDB.use <- CellChatDB # simply use the default CellChatDB
+
+  # Remove the interaction H2-BI and H2-Ea-ps
+  # CellChatDB.use[["interaction"]] <- CellChatDB.use[["interaction"]][-which(CellChatDB.use[["interaction"]]$ligand == "H2-BI"),]
+  # CellChatDB.use[["interaction"]] <- CellChatDB.use[["interaction"]][-which(CellChatDB.use[["interaction"]]$ligand == "H2-Ea-ps"),]
+
+  cellchat@DB <- CellChatDB.use
+
+  # subset the expression data of signaling genes for saving computation cost
+  cellchat <- subsetData(cellchat) # This step is necessary even if using the whole database
+
+  ##### Run parallelly
+  future::plan("multicore", workers = 10) # do parallel
+
+  ##### Preprocessing the expression data matrix for cell-cell communication analysis
+  cellchat <- identifyOverExpressedGenes(cellchat)
+  cellchat <- identifyOverExpressedInteractions(cellchat)
+
+  ##### Compute the communication probability and infer cellular communication network
+  cellchat <- computeCommunProb(cellchat)
+  if (filter10cells == "Filter10"){
+    cellchat <- filterCommunication(cellchat, min.cells = 10)
+  }
+
+  ##### Infer the cell-cell communication at a signaling pathway level
+  cellchat <- computeCommunProbPathway(cellchat)
+
+  ##### Calculate the aggregated cell-cell communication network
+  cellchat <- aggregateNet(cellchat)
+
+  saveRDS(object = cellchat, file = file.path(file.path(path.to.save.output, sprintf("CellChat_object.%s.%s_%s.%s.rds", input.case, reduction.name, cluster.name, filter10cells))))
+} else {
+  cellchat <- readRDS(file.path(path.to.save.output, sprintf("CellChat_object.%s.%s_%s.%s.rds", input.case, reduction.name, cluster.name, filter10cells)))
+}
+```
+
+## Table: Signal between each pair of clusters
+```{r echo=FALSE, warning=FALSE, message=FALSE, results='asis', fig.width=14, fig.height=10}
+mat.weight <- cellchat@net$weight
+mat.count <- cellchat@net$count
+
+matP.weight <- cellchat@netP$prob
+```
+
+### Counts
+The number of interactions between any two cell groups  (row --> column, row: source, column: target)
+```{r echo=FALSE, warning=FALSE, message=FALSE, results='asis', fig.width=14, fig.height=10}
+mat.count %>% create_dt()
+```
+
+### Weights
+The total reaction strength - weights. Weights are proportional to the interaction strength.
+```{r echo=FALSE, warning=FALSE, message=FALSE, results='asis', fig.width=14, fig.height=10}
+mat.weight %>% create_dt()
+```
+
+# Visualization: interactions
+## Aggregated interaction network between all clusters {.tabset}
+
+(not really informative!)
+
+### The number of interactions (counts)
+```{r echo=FALSE, warning=FALSE, message=FALSE, results='asis', fig.width=14, fig.height=10}
+groupSize <- as.numeric(table(cellchat@idents))
+save_circle_pdf(file.path(path.to.save.figures, "number_of_interaction.counts.pdf"),
+                mat = mat.count, vertex.weight = groupSize,
+                title.name = "Number of interactions")
+```
+
+### The strength of interactions (weights)
+```{r echo=FALSE, warning=FALSE, message=FALSE, results='asis', fig.width=14, fig.height=10}
+save_circle_pdf(file.path(path.to.save.figures, "interaction_strength_weights.pdf"),
+                mat = mat.weight, vertex.weight = groupSize,
+                title.name = "Interaction weights/strength")
+```
+
+## Sent signals from each cell group
+Since it is difficult to interpret the interactions on the above aggregated plots, here we show the strength of signals sent from each cluster to the others. Thicker edge line indicates a stronger signal. In the Circle plot below, circle sizes are proportional to the number of cells in each cluster.
+
+The weights can be compared globally between clusters; for example, if the line connecting cluster 0 and cluster 10 in the plot `cluster 0` is **thicker** than the line connecting cluster 1 and cluster 10, we can say that the sending signal from 0 --> 10 is **stronger** than 1 --> 10.
+
+```{r echo=FALSE, warning=FALSE, message=FALSE, results='asis', fig.width=14, fig.height=10}
+for (i in 1:nrow(mat.weight)) {
+  mat2 <- matrix(0, nrow = nrow(mat.weight), ncol = ncol(mat.weight), dimnames = dimnames(mat.weight))
+  mat2[i, ] <- mat.weight[i, ]
+  mat2[i, i] <- 0
+  strength <- mat2[i, ] %>% sort() %>% tail(5)
+  strength <- strength[strength != 0]
+  names(strength) <- to_vec(for (item in names(strength)) str_replace(item, "cluster_", ""))
+  title <- sprintf("Top 5 highest signals from cluster %s: %s", rownames(mat.weight)[i], paste(names(strength), collapse = ", "))
+  save_circle_pdf(file.path(path.to.save.figures, sprintf("sent_signal_from_%s.pdf", safe_name(rownames(mat.weight)[i]))),
+                  mat = mat2, vertex.weight = groupSize, edge.weight.max = max(mat.weight),
+                  title.name = title, arrow.size = 1)
+}
+```
+
+## Received signals from each cell group
+
+```{r echo=FALSE, warning=FALSE, message=FALSE, results='asis', fig.width=14, fig.height=10}
+for (i in 1:nrow(mat.weight)) {
+  mat2 <- matrix(0, nrow = nrow(mat.weight), ncol = ncol(mat.weight), dimnames = dimnames(mat.weight))
+  mat2[, i] <- mat.weight[, i]
+  mat2[i, i] <- 0
+  strength <- mat2[, i] %>% sort() %>% tail(5)
+  strength <- strength[strength != 0]
+  names(strength) <- to_vec(for (item in names(strength)) str_replace(item, "cluster_", ""))
+  title <- sprintf("Top 5 highest signals to cluster %s: %s", rownames(mat.weight)[i], paste(names(strength), collapse = ", "))
+  save_circle_pdf(file.path(path.to.save.figures, sprintf("received_signals_from_%s.pdf", safe_name(rownames(mat.weight)[i]))),
+                  mat = mat2, vertex.weight = groupSize, edge.weight.max = max(mat.weight),
+                  title.name = title, arrow.size = 1)
+}
+```
+
+```{r echo=FALSE, warning=FALSE, message=FALSE, results='asis', fig.width=14, fig.height=10}
+all.pathways <- cellchat@netP$pathways
+sprintf("Total number of pathways: %s", length(all.pathways))
+print(all.pathways)
+```
+
+
+```{r echo=FALSE, warning=FALSE, message=FALSE, results='asis', fig.width=14, fig.height=10}
+interaction.on.pathways <- hash()
+for (pathway in all.pathways){
+  interaction.on.pathways[[pathway]] <- cellchat@netP$prob[, , pathway]
+}
+```
+
+
+```{r echo=FALSE, warning=FALSE, message=FALSE, results='asis', fig.width=14, fig.height=10}
+pathway.groups <- split(all.pathways, seq(1, 7))
+all.clusters <- row.names(mat.weight)
+```
+
+# Visualization on pathway levels, sent signals
+
+```{r echo=FALSE, warning=FALSE, message=FALSE, results='asis', fig.width=14, fig.height=10}
+# Same as netVisual_aggregate(..., layout = "circle", sources.use = cluster.id,
+# targets.use = all other clusters), drawn with the clean-label circle plot.
+for (cluster.id in all.clusters){
+  cat(sprintf("## %s \n", cluster.id))
+  cat("\n \n")
+  for (group in names(pathway.groups)){
+  cat(sprintf("### Group %s {.tabset}", group))
+    cat("\n \n")
+    for (pathway in pathway.groups[[group]]){
+      cat(sprintf("#### Pathway: %s \n", pathway))
+      prob.pw <- cellchat@netP$prob[, , pathway]
+      mat2 <- matrix(0, nrow = nrow(prob.pw), ncol = ncol(prob.pw), dimnames = dimnames(prob.pw))
+      mat2[cluster.id, ] <- prob.pw[cluster.id, ]
+      mat2[cluster.id, cluster.id] <- 0
+      save_circle_pdf(file.path(path.to.save.figures, sprintf("pathway_%s_cluster_%s.sent_signals.pdf", safe_name(pathway), safe_name(cluster.id))),
+                      mat = mat2, vertex.weight = groupSize,
+                      title.name = sprintf("%s signaling pathway network, sent from %s", pathway, cluster.id),
+                      arrow.size = 1)
+      cat("\n \n")
+    }
+}
+}
+```
+
+# Visualization on pathway levels, received signals
+
+```{r echo=FALSE, warning=FALSE, message=FALSE, results='asis', fig.width=14, fig.height=10}
+for (cluster.id in all.clusters){
+  cat(sprintf("## %s \n", cluster.id))
+  for (group in names(pathway.groups)){
+    cat(sprintf("### Group %s {.tabset} ", group))
+      cat("\n \n")
+      for (pathway in pathway.groups[[group]]){
+        cat(sprintf("#### Pathway: %s \n", pathway))
+        cat("\n \n")
+        prob.pw <- cellchat@netP$prob[, , pathway]
+        mat2 <- matrix(0, nrow = nrow(prob.pw), ncol = ncol(prob.pw), dimnames = dimnames(prob.pw))
+        mat2[, cluster.id] <- prob.pw[, cluster.id]
+        mat2[cluster.id, cluster.id] <- 0
+        save_circle_pdf(file.path(path.to.save.figures, sprintf("pathway_%s_cluster_%s.received_signals.pdf", safe_name(pathway), safe_name(cluster.id))),
+                        mat = mat2, vertex.weight = groupSize,
+                        title.name = sprintf("%s signaling pathway network, received by %s", pathway, cluster.id),
+                        arrow.size = 1)
+        cat("\n \n")
+      }
+  }
+}
+
+```
+
+# Heatmap
+
+```{r echo=FALSE, warning=FALSE, message=FALSE, results='asis', fig.width=14, fig.height=10}
+for (group in names(pathway.groups)){
+  cat(sprintf("### Group %s {.tabset} \n \n", group))
+  cat("\n \n")
+  for (pathway in pathway.groups[[group]]){
+    cat(sprintf("#### Pathway: %s \n", pathway))
+    p <- tryCatch(
+      netVisual_heatmap(cellchat, signaling = c(pathway), color.heatmap = "Reds"),
+      error = function(e) {
+        ggplot() + ggtitle("No data to generate heatmap for this pathway")
+      }
+    )
+    print(p)
+    cat("\n \n")
+  }
+}
+```
